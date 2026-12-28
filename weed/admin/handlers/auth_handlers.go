@@ -13,6 +13,9 @@ import (
 type AuthHandlers struct {
 	adminServer  *dash.AdminServer
 	sessionStore sessions.Store
+
+	oidc          oidcProvider // nil unless SSO is configured
+	postLogoutURL string
 }
 
 // NewAuthHandlers creates a new instance of AuthHandlers
@@ -50,7 +53,11 @@ func (a *AuthHandlers) ShowLogin(w http.ResponseWriter, r *http.Request) {
 	// Render login template
 	w.Header().Set("Content-Type", "text/html")
 	loginComponent := layout.LoginForm("SeaweedFS Admin", errorMessage, csrfToken)
-	if err := loginComponent.Render(r.Context(), w); err != nil {
+	ctx := r.Context()
+	if a.oidc != nil {
+		ctx = dash.WithOIDC(ctx)
+	}
+	if err := loginComponent.Render(ctx, w); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to render login template: "+err.Error())
 		return
 	}
@@ -63,5 +70,8 @@ func (a *AuthHandlers) HandleLogin(adminUser, adminPassword, readOnlyUser, readO
 
 // HandleLogout handles user logout
 func (a *AuthHandlers) HandleLogout(w http.ResponseWriter, r *http.Request) {
+	if a.oidc != nil && a.logoutOIDC(w, r) {
+		return
+	}
 	a.adminServer.HandleLogout(a.sessionStore, w, r)
 }

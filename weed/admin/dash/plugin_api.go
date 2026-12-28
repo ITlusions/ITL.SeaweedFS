@@ -458,6 +458,11 @@ func (s *AdminServer) RequestPluginJobTypeSchemaAPI(w http.ResponseWriter, r *ht
 	}
 
 	forceRefresh := strings.EqualFold(r.URL.Query().Get("force_refresh"), "true")
+	// A forced refresh makes a worker do work, so it needs write access.
+	if role := RoleFromContext(r.Context()); forceRefresh && role != "admin" && (role != "" || UsernameFromContext(r.Context()) != "") {
+		writeJSONError(w, http.StatusForbidden, "This operation requires admin access")
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), defaultPluginDetectionTimeout)
 	defer cancel()

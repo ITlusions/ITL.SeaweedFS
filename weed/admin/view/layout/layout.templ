@@ -509,6 +509,9 @@ templ LoginForm(title string, errorMessage string, csrfToken string) {
                                 <i class="bi bi-box-arrow-in-right me-2"></i>Sign In
                             </button>
                         </form>
+                        if dash.OIDCEnabled(ctx) {
+                            <a class="btn btn-outline-secondary w-100 mt-3" href={ templ.SafeURL(prefix + "/login/oidc") }>Sign in with Keycloak/SSO</a>
+                        }
                     </div>
                 </div>
             </div>

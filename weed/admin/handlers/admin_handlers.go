@@ -80,7 +80,15 @@ func (h *AdminHandlers) SetupRoutes(r *mux.Router, authRequired bool, adminUser,
 
 	if authRequired {
 		// Authentication routes (no auth required)
-		r.HandleFunc("/login", h.authHandlers.ShowLogin).Methods(http.MethodGet)
+		showLogin := h.authHandlers.ShowLogin
+		if h.authHandlers.oidc != nil {
+			r.HandleFunc("/login/oidc", h.authHandlers.StartOIDC).Methods(http.MethodGet)
+			r.HandleFunc("/login/oidc/callback", h.authHandlers.OIDCCallback).Methods(http.MethodGet)
+			if adminPassword == "" {
+				showLogin = h.authHandlers.redirectToOIDC
+			}
+		}
+		r.HandleFunc("/login", showLogin).Methods(http.MethodGet)
 		r.Handle("/login", h.authHandlers.HandleLogin(adminUser, adminPassword, readOnlyUser, readOnlyPassword)).Methods(http.MethodPost)
 		r.HandleFunc("/logout", h.authHandlers.HandleLogout).Methods(http.MethodGet)
 
