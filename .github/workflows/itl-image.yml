@@ -1,0 +1,41 @@
+name: ITL image
+
+on:
+  push:
+    branches: ["itl/**"]
+  pull_request:
+    branches: ["itl/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/itlusions/seaweedfs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: go.mod
+      - name: Test admin and OIDC
+        run: go test ./weed/admin/... ./weed/command/ ./weed/iam/oidc/
+      - name: Build weed
+        run: |
+          CGO_ENABLED=0 go build -ldflags "-s -w -X github.com/seaweedfs/seaweedfs/weed/util/version.COMMIT=$(git rev-parse --short HEAD)" -o itl/weed ./weed
+      - name: Build image
+        run: echo "TAG=4.59-itl-${GITHUB_SHA::7}" >> "$GITHUB_ENV" && docker build -t "$IMAGE:4.59-itl-${GITHUB_SHA::7}" itl
+      # Report only: findings come from the upstream base image and Go modules.
+      - name: Scan image
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.76.2 image --severity CRITICAL --ignore-unfixed --no-progress "$IMAGE:$TAG"
+      - name: Push image
+        if: github.event_name == 'push'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$TAG"
