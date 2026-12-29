@@ -3,6 +3,7 @@ package dash
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/sessions"
@@ -49,6 +50,19 @@ func validateSession(store sessions.Store, w http.ResponseWriter, r *http.Reques
 	role, _ := session.Values["role"].(string)
 	if !authenticated || username == "" {
 		return "", "", "", &sessionValidationError{kind: sessionValidationErrorKindUnauthenticated}
+	}
+
+	if isOIDC, _ := session.Values["oidc"].(bool); isOIDC {
+		if expires, _ := session.Values["expires"].(int64); time.Now().Unix() >= expires {
+			// clear it, or the login page would bounce back to /admin forever
+			for key := range session.Values {
+				delete(session.Values, key)
+			}
+			if err := session.Save(r, w); err != nil {
+				return "", "", "", &sessionValidationError{kind: sessionValidationErrorKindSessionInit, err: err}
+			}
+			return "", "", "", &sessionValidationError{kind: sessionValidationErrorKindUnauthenticated}
+		}
 	}
 
 	csrfToken, err := getOrCreateSessionCSRFToken(session, r, w)

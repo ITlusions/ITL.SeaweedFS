@@ -173,6 +173,9 @@ var cmdAdmin = &Command{
     - Sessions are secured with auto-generated session keys
     - Credentials can also be set via security.toml [admin] section or environment variables:
       WEED_ADMIN_USER, WEED_ADMIN_PASSWORD, WEED_ADMIN_READONLY_USER, WEED_ADMIN_READONLY_PASSWORD
+    - OIDC login: set admin.oidc.enabled, issuer, client_id, client_secret, redirect_url
+      (<admin url>/login/oidc/callback), admin_roles, readonly_roles, and optionally
+      scopes and role_claim (env: WEED_ADMIN_OIDC_*; lists are comma-separated)
     - Precedence: CLI flag > env var / security.toml > default value
 
   Network Binding:
@@ -325,6 +328,13 @@ func runAdmin(cmd *Command, args []string) bool {
 		glog.Warningf("Admin gRPC port %d is at or above the Linux ephemeral floor %d; an outbound connection may claim it before Admin binds it. Pick a lower -port.", *a.grpcPort, linuxEphemeralPortFloor)
 	}
 
+	oidcAuth, _, err := loadAdminOIDC()
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return false
+	}
+	hasOIDC := oidcAuth != nil
+
 	hasMTLS := viper.GetString("https.admin.key") != "" && viper.GetString("https.admin.ca") != ""
 
 	// The worker gRPC control plane has no password auth (its mTLS comes from
@@ -340,7 +350,7 @@ func runAdmin(cmd *Command, args []string) bool {
 	// the default to 0.0.0.0 and keep existing deployments reachable after
 	// upgrade without forcing a -ip=0.0.0.0 config change. An operator who
 	// explicitly set -ip is left alone.
-	if !isFlagExplicitlySet(cmd, "ip") && (*a.adminPassword != "" || hasMTLS) {
+	if !isFlagExplicitlySet(cmd, "ip") && (*a.adminPassword != "" || hasMTLS || hasOIDC) {
 		*a.ip = "0.0.0.0"
 	}
 
@@ -353,7 +363,7 @@ func runAdmin(cmd *Command, args []string) bool {
 	// -allowInsecureBind opts out of this check for operators who knowingly
 	// keep the pre-existing unauthenticated setup.
 	insecureAllowed := a.allowInsecureBind != nil && *a.allowInsecureBind
-	if !isLoopbackIp(*a.ip) && *a.adminPassword == "" && !hasMTLS {
+	if !isLoopbackIp(*a.ip) && *a.adminPassword == "" && !hasMTLS && !hasOIDC {
 		if !insecureAllowed {
 			fmt.Printf("Error: the admin server is configured to bind to %s (non-loopback) with\n", *a.ip)
 			fmt.Printf("       authentication disabled. This would expose the admin API unauthenticated\n")
@@ -371,7 +381,7 @@ func runAdmin(cmd *Command, args []string) bool {
 	}
 
 	// Security warnings
-	if *a.adminPassword == "" && isLoopbackIp(*a.ip) {
+	if *a.adminPassword == "" && !hasOIDC && isLoopbackIp(*a.ip) {
 		fmt.Println("WARNING: Admin interface is running without authentication!")
 		fmt.Println("         Set -adminPassword for production use")
 	}
@@ -392,6 +402,8 @@ func runAdmin(cmd *Command, args []string) bool {
 		if *a.readOnlyPassword != "" {
 			fmt.Printf("Read-only access: Enabled (read-only user: %s)\n", *a.readOnlyUser)
 		}
+	} else if hasOIDC {
+		fmt.Printf("Authentication: Enabled (OIDC)\n")
 	} else {
 		fmt.Printf("Authentication: Disabled\n")
 	}
@@ -427,7 +439,7 @@ func runAdmin(cmd *Command, args []string) bool {
 	}
 
 	// Start the admin server with all masters (UI enabled by default)
-	err := startAdminServer(ctx, a, true, *a.icebergPort, *a.lancePort, urlPrefix)
+	err = startAdminServer(ctx, a, true, *a.icebergPort, *a.lancePort, urlPrefix)
 	if err != nil {
 		fmt.Printf("Admin server error: %v\n", err)
 		return false
@@ -475,6 +487,10 @@ func startAdminServer(ctx context.Context, options AdminOptions, enableUI bool, 
 
 	// Detect TLS configuration to set Secure cookie flag
 	cookieSecure := viper.GetString("https.admin.key") != ""
+	// TLS may end at a proxy; an https redirect URL means browsers use https.
+	if strings.HasPrefix(util.GetViper().GetString("admin.oidc.redirect_url"), "https://") {
+		cookieSecure = true
+	}
 
 	// Session store - load or generate session keys
 	authKey, encKey, err := loadOrGenerateSessionKeys(dataDir)
@@ -564,8 +580,15 @@ func startAdminServer(ctx context.Context, options AdminOptions, enableUI bool, 
 	}()
 
 	// Create handlers and setup routes
-	authRequired := *options.adminPassword != ""
+	oidcAuth, oidcConfig, err := loadAdminOIDC()
+	if err != nil {
+		return err
+	}
+	authRequired := *options.adminPassword != "" || oidcAuth != nil
 	adminHandlers := handlers.NewAdminHandlers(adminServer, store)
+	if oidcAuth != nil {
+		adminHandlers.SetOIDC(oidcAuth, oidcConfig.RedirectURL)
+	}
 	adminHandlers.SetupRoutes(r, authRequired, *options.adminUser, *options.adminPassword, *options.readOnlyUser, *options.readOnlyPassword, enableUI)
 
 	// Server configuration
