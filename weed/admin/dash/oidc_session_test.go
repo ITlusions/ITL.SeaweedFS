@@ -8,6 +8,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/sessions"
+	"github.com/seaweedfs/seaweedfs/weed/admin/plugin"
 )
 
 func TestOIDCSessionExpires(t *testing.T) {
@@ -26,6 +27,23 @@ func TestOIDCSessionExpires(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Fatalf("expires %v: err %v", tc.expires, err)
 		}
+	}
+}
+
+func TestReadOnlySchemaRequestDoesNotAskAWorker(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/schema", nil)
+	req = mux.SetURLVars(req, map[string]string{"jobType": "vacuum"})
+	req = req.WithContext(WithAuthContext(req.Context(), "bob", RoleReadOnly, "t"))
+	rec := httptest.NewRecorder()
+	// Nothing is stored and no worker is connected: 404 shows that only the store was read.
+	p, err := plugin.New(plugin.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Shutdown()
+	(&AdminServer{plugin: p}).RequestPluginJobTypeSchemaAPI(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
 }
 
